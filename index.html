@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>2次元波の干渉シミュレータ</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  canvas { background: #000; touch-action: none; cursor: crosshair; }
+  input[type=range] { accent-color: #38bdf8; }
+</style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen">
+  <header class="bg-slate-800 border-b border-slate-700 p-4">
+    <h1 class="text-xl md:text-2xl font-bold">2次元波の干渉シミュレータ</h1>
+    <p class="text-xs md:text-sm text-slate-400 mt-1">cos(k·r - ω·t) 平面波の重ね合わせをリアルタイム計算</p>
+  </header>
+
+  <main class="container mx-auto p-4 grid md:grid-cols-[280px_1fr] gap-4">
+    <aside class="bg-slate-800 rounded-lg p-4 space-y-4">
+      <div>
+        <label class="block text-sm font-medium mb-1">波源数: <span id="srcVal">2</span></label>
+        <input id="srcRange" type="range" min="2" max="4" step="1" value="2" class="w-full" aria-label="波源数">
+      </div>
+
+      <div>
+        <label class="block text-sm font-medium mb-1">波長: <span id="wlVal">40</span> px</label>
+        <input id="wlRange" type="range" min="10" max="100" step="1" value="40" class="w-full" aria-label="波長">
+      </div>
+
+      <div>
+        <label class="block text-sm font-medium mb-1">振幅: <span id="ampVal">1.0</span></label>
+        <input id="ampRange" type="range" min="0.1" max="2" step="0.1" value="1.0" class="w-full" aria-label="振幅">
+      </div>
+
+      <div>
+        <label class="block text-sm font-medium mb-1">位相差: <span id="phaseVal">0</span>°</label>
+        <input id="phaseRange" type="range" min="0" max="360" step="5" value="0" class="w-full" aria-label="位相差">
+      </div>
+
+      <div>
+        <label class="block text-sm font-medium mb-1">時間速度: <span id="spdVal">1.0</span>×</label>
+        <input id="spdRange" type="range" min="0" max="3" step="0.1" value="1.0" class="w-full" aria-label="時間速度">
+      </div>
+
+      <div>
+        <label class="block text-sm font-medium mb-1">配色</label>
+        <select id="colorSel" class="w-full bg-slate-700 rounded p-2 text-sm" aria-label="配色">
+          <option value="bluered">青↔赤</option>
+          <option value="rainbow">虹</option>
+          <option value="mono">モノクロ</option>
+        </select>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2 pt-2">
+        <button id="pauseBtn" class="px-3 py-2 bg-amber-600 hover:bg-amber-500 rounded text-sm col-span-2" aria-label="一時停止/再開">一時停止</button>
+        <button id="resetSrcBtn" class="px-3 py-2 bg-slate-700 hover:bg-slate-600 rounded text-sm col-span-2" aria-label="波源を初期配置に戻す">波源リセット</button>
+        <button id="pngBtn" class="px-3 py-2 bg-sky-600 hover:bg-sky-500 rounded text-sm col-span-2" aria-label="PNG書出">PNG 書出</button>
+      </div>
+
+      <p class="text-xs text-slate-400">キャンバス内クリックで波源を移動（最寄り選択）</p>
+    </aside>
+
+    <section class="bg-slate-800 rounded-lg p-2 flex justify-center items-start overflow-auto">
+      <canvas id="cv" width="600" height="600" class="rounded max-w-full h-auto" aria-label="波干渉キャンバス"></canvas>
+    </section>
+  </main>
+
+  <footer class="text-center text-xs text-slate-500 py-4">アプリ工場 #469</footer>
+
+<script>
+(() => {
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  const img = ctx.createImageData(W, H);
+
+  const srcRange = document.getElementById('srcRange');
+  const srcVal = document.getElementById('srcVal');
+  const wlRange = document.getElementById('wlRange');
+  const wlVal = document.getElementById('wlVal');
+  const ampRange = document.getElementById('ampRange');
+  const ampVal = document.getElementById('ampVal');
+  const phaseRange = document.getElementById('phaseRange');
+  const phaseVal = document.getElementById('phaseVal');
+  const spdRange = document.getElementById('spdRange');
+  const spdVal = document.getElementById('spdVal');
+  const colorSel = document.getElementById('colorSel');
+  const pauseBtn = document.getElementById('pauseBtn');
+  const resetSrcBtn = document.getElementById('resetSrcBtn');
+  const pngBtn = document.getElementById('pngBtn');
+
+  let sources = [];
+  let t = 0;
+  let paused = false;
+  let lastTs = 0;
+
+  function defaultSources(n) {
+    const out = [];
+    const R = 150;
+    for (let i = 0; i < n; i++) {
+      const a = (2 * Math.PI * i) / n - Math.PI / 2;
+      out.push({ x: W/2 + R * Math.cos(a), y: H/2 + R * Math.sin(a) });
+    }
+    return out;
+  }
+  sources = defaultSources(2);
+
+  function colorMap(v, mode) {
+    // v in [-1, 1]
+    const n = (v + 1) / 2; // 0..1
+    if (mode === 'bluered') {
+      const r = Math.round(255 * Math.max(0, v));
+      const b = Math.round(255 * Math.max(0, -v));
+      const g = Math.round(60 * (1 - Math.abs(v)));
+      return [r, g, b];
+    } else if (mode === 'rainbow') {
+      const h = n * 300; // 0..300 hue
+      return hslToRgb(h, 0.85, 0.5);
+    } else {
+      const c = Math.round(255 * n);
+      return [c, c, c];
+    }
+  }
+
+  function hslToRgb(h, s, l) {
+    h /= 360;
+    let r, g, b;
+    if (s === 0) {
+      r = g = b = l;
+    } else {
+      const hue2rgb = (p, q, t) => {
+        if (t < 0) t += 1;
+        if (t > 1) t -= 1;
+        if (t < 1/6) return p + (q - p) * 6 * t;
+        if (t < 1/2) return q;
+        if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
+        return p;
+      };
+      const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+      const p = 2 * l - q;
+      r = hue2rgb(p, q, h + 1/3);
+      g = hue2rgb(p, q, h);
+      b = hue2rgb(p, q, h - 1/3);
+    }
+    return [Math.round(r*255), Math.round(g*255), Math.round(b*255)];
+  }
+
+  function render() {
+    const wl = parseFloat(wlRange.value);
+    const amp = parseFloat(ampRange.value);
+    const phaseDeg = parseFloat(phaseRange.value);
+    const phaseRad = (phaseDeg * Math.PI) / 180;
+    const mode = colorSel.value;
+    const k = (2 * Math.PI) / wl;
+    const omega = 2.5;
+    const nSrc = sources.length;
+    const data = img.data;
+    const STEP = 2; // pixel step for perf (2x2 blocks)
+
+    for (let py = 0; py < H; py += STEP) {
+      for (let px = 0; px < W; px += STEP) {
+        let sum = 0;
+        for (let i = 0; i < nSrc; i++) {
+          const sx = sources[i].x, sy = sources[i].y;
+          const dx = px - sx, dy = py - sy;
+          const r = Math.sqrt(dx*dx + dy*dy);
+          const phi = i * phaseRad;
+          sum += amp * Math.cos(k * r - omega * t + phi);
+        }
+        // normalize roughly to [-1,1]
+        const v = Math.max(-1, Math.min(1, sum / nSrc));
+        const [r, g, b] = colorMap(v, mode);
+        for (let dy = 0; dy < STEP && py+dy < H; dy++) {
+          for (let dx = 0; dx < STEP && px+dx < W; dx++) {
+            const idx = ((py+dy) * W + (px+dx)) * 4;
+            data[idx] = r;
+            data[idx+1] = g;
+            data[idx+2] = b;
+            data[idx+3] = 255;
+          }
+        }
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+
+    // draw sources
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    for (const s of sources) {
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 7, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 2, 0, Math.PI * 2);
+      ctx.fillStyle = '#fff';
+      ctx.fill();
+    }
+  }
+
+  function loop(ts) {
+    if (!lastTs) lastTs = ts;
+    const dt = (ts - lastTs) / 1000;
+    lastTs = ts;
+    if (!paused) {
+      t += dt * parseFloat(spdRange.value);
+    }
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  function getPos(e) {
+    const rect = cv.getBoundingClientRect();
+    const scaleX = cv.width / rect.width;
+    const scaleY = cv.height / rect.height;
+    let cx, cy;
+    if (e.touches && e.touches[0]) {
+      cx = e.touches[0].clientX; cy = e.touches[0].clientY;
+    } else {
+      cx = e.clientX; cy = e.clientY;
+    }
+    return { x: (cx - rect.left) * scaleX, y: (cy - rect.top) * scaleY };
+  }
+
+  let dragSrc = -1;
+  cv.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const p = getPos(e);
+    let bestI = -1, bestD = Infinity;
+    for (let i = 0; i < sources.length; i++) {
+      const d = Math.hypot(sources[i].x - p.x, sources[i].y - p.y);
+      if (d < bestD) { bestD = d; bestI = i; }
+    }
+    if (bestI >= 0) dragSrc = bestI;
+  });
+  cv.addEventListener('pointermove', (e) => {
+    if (dragSrc < 0) return;
+    const p = getPos(e);
+    sources[dragSrc].x = Math.max(0, Math.min(W, p.x));
+    sources[dragSrc].y = Math.max(0, Math.min(H, p.y));
+  });
+  cv.addEventListener('pointerup', () => { dragSrc = -1; });
+  cv.addEventListener('pointerleave', () => { dragSrc = -1; });
+
+  srcRange.addEventListener('input', () => {
+    srcVal.textContent = srcRange.value;
+    sources = defaultSources(parseInt(srcRange.value, 10));
+  });
+  wlRange.addEventListener('input', () => wlVal.textContent = wlRange.value);
+  ampRange.addEventListener('input', () => ampVal.textContent = ampRange.value);
+  phaseRange.addEventListener('input', () => phaseVal.textContent = phaseRange.value);
+  spdRange.addEventListener('input', () => spdVal.textContent = spdRange.value);
+
+  pauseBtn.addEventListener('click', () => {
+    paused = !paused;
+    pauseBtn.textContent = paused ? '再開' : '一時停止';
+  });
+  resetSrcBtn.addEventListener('click', () => {
+    sources = defaultSources(parseInt(srcRange.value, 10));
+  });
+  pngBtn.addEventListener('click', () => {
+    const link = document.createElement('a');
+    link.download = `wave-interference-${Date.now()}.png`;
+    link.href = cv.toDataURL('image/png');
+    link.click();
+  });
+
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
